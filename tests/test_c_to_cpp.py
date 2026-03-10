@@ -24,8 +24,11 @@ from c_to_cpp import (  # noqa: E402
     _build_parser,
     _clear_screen,
     _default_output_path,
+    _execute_tui_command,
     _footer_plain,
     _help_footer_plain,
+    _refresh_tui_preview,
+    _should_launch_tui,
     _status_badges_plain,
     _tui_menu_lines,
     _truncate_for_tui,
@@ -171,6 +174,27 @@ class CToCppTests(unittest.TestCase):
         self.assertTrue(args.tui)
         self.assertIsNone(args.input)
 
+    def test_parser_accepts_stdout_flag(self) -> None:
+        args = _build_parser().parse_args(['demo.c', '--stdout'])
+        self.assertTrue(args.stdout)
+        self.assertEqual(args.input, 'demo.c')
+
+    def test_should_launch_tui_without_args_in_tty(self) -> None:
+        args = _build_parser().parse_args([])
+        with mock.patch('sys.stdin.isatty', return_value=True), mock.patch('sys.stdout.isatty', return_value=True):
+            self.assertTrue(_should_launch_tui(args))
+
+    def test_should_launch_tui_with_input_only_in_tty(self) -> None:
+        args = _build_parser().parse_args(['demo.c'])
+        with mock.patch('sys.stdin.isatty', return_value=True), mock.patch('sys.stdout.isatty', return_value=True):
+            self.assertTrue(_should_launch_tui(args))
+
+    def test_should_not_launch_tui_for_explicit_cli_flags(self) -> None:
+        with mock.patch('sys.stdin.isatty', return_value=True), mock.patch('sys.stdout.isatty', return_value=True):
+            self.assertFalse(_should_launch_tui(_build_parser().parse_args(['demo.c', '--check'])))
+            self.assertFalse(_should_launch_tui(_build_parser().parse_args(['demo.c', '-o', 'demo.cpp'])))
+            self.assertFalse(_should_launch_tui(_build_parser().parse_args(['demo.c', '--stdout'])))
+
     def test_tui_banner_contains_title_and_paths(self) -> None:
         state = TuiState(input_path='demo.c', output_path='demo.cpp', use_enum_class=True)
         lines = _tui_banner_plain_lines(state, 120)
@@ -178,6 +202,7 @@ class CToCppTests(unittest.TestCase):
         self.assertIn('c_to_cpp TUI', joined)
         self.assertIn('Input: demo.c', joined)
         self.assertIn('Output: demo.cpp', joined)
+        self.assertIn('Slash commands:', joined)
 
     def test_status_badges_plain_include_counts(self) -> None:
         state = TuiState(input_path='demo.c', output_path='demo.cpp', notes=['a', 'b'], warnings=['w'])
@@ -198,24 +223,60 @@ class CToCppTests(unittest.TestCase):
     def test_build_tui_frame_contains_sections(self) -> None:
         state = TuiState(input_path='demo.c', output_path='demo.cpp', message='ok')
         frame = _build_tui_frame(state, 0)
-        self.assertIn('Controls', frame)
+        self.assertIn('Session', frame)
         self.assertIn('Preview', frame)
         self.assertIn('Messages', frame)
 
     def test_tui_menu_contains_help_before_quit(self) -> None:
         state = TuiState()
         menu = _tui_menu_lines(state)
-        self.assertIn('Help', menu)
-        self.assertLess(menu.index('Help'), menu.index('Quit'))
+        self.assertIn('/help', menu)
+        self.assertLess(menu.index('/help'), menu.index('/quit'))
+
+    def test_tui_menu_includes_preview_mode_and_hotkeys(self) -> None:
+        state = TuiState(preview_mode='source')
+        menu = _tui_menu_lines(state)
+        self.assertIn('/open <file.c>', menu)
+        self.assertIn('/preview source', menu)
+
+    def test_refresh_tui_preview_updates_source_and_converted_text(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / 'demo.c'
+            src.write_text('void *p = NULL;\n', encoding='utf-8')
+            state = TuiState(input_path=str(src))
+            source_info, result = _refresh_tui_preview(state)
+        self.assertIsNotNone(source_info)
+        self.assertIsNotNone(result)
+        self.assertIn('NULL', state.source_preview)
+        self.assertIn('nullptr', state.preview)
+
+    def test_execute_tui_command_open_updates_input_and_output(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / 'demo.c'
+            src.write_text('void *p = NULL;\n', encoding='utf-8')
+            state = TuiState()
+            should_quit = _execute_tui_command(state, f'/open "{src}"')
+        self.assertFalse(should_quit)
+        self.assertEqual(state.input_path, str(src))
+        self.assertEqual(state.output_path, str(src.with_suffix('.cpp')))
+        self.assertIn('nullptr', state.preview)
+
+    def test_execute_tui_command_preview_switches_mode(self) -> None:
+        state = TuiState(preview_mode='converted')
+        should_quit = _execute_tui_command(state, '/preview source')
+        self.assertFalse(should_quit)
+        self.assertEqual(state.preview_mode, 'source')
+        self.assertEqual(state.last_command, '/preview source')
 
     def test_help_frame_contains_help_sections(self) -> None:
         state = TuiState(active_view='help')
         frame = _build_help_frame(state)
         self.assertIn('Help', frame)
         self.assertIn('What It Does', frame)
-        self.assertIn('Recommended Workflow', frame)
+        self.assertIn('Slash Commands', frame)
+        self.assertIn('Examples', frame)
         self.assertIn('Known Limits', frame)
-        self.assertNotIn('Preview', frame)
+        self.assertNotIn('Preview (Converted)', frame)
         self.assertNotIn('Messages', frame)
 
     def test_help_footer_differs_from_main_footer(self) -> None:
@@ -226,8 +287,12 @@ class CToCppTests(unittest.TestCase):
         state = TuiState(active_view='help')
         frame = _build_help_frame(state)
         self.assertIn('Status: Help page', frame)
-        self.assertNotIn('Controls', frame)
+        self.assertNotIn('Session', frame)
         self.assertIn('[Enter] Back', frame)
+
+    def test_footer_mentions_preview_hotkey(self) -> None:
+        self.assertIn('[/] Command', _footer_plain(120))
+        self.assertIn('/convert', _footer_plain(120))
 
     def test_clear_screen_uses_ansi_when_supported(self) -> None:
         buffer = StringIO()

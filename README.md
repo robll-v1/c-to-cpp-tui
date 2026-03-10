@@ -26,17 +26,48 @@ A lightweight Python CLI/TUI tool for converting small C files into safer, more 
 
 ## Quick Start
 
+### Simplest Start
+
+```bash
+python c_to_cpp.py
+```
+
+That opens the TUI directly.
+
+You can also preload a file:
+
+```bash
+python c_to_cpp.py examples/binary_tree.c
+```
+
+On Windows, you can run or double-click:
+
+```bat
+c_to_cpp_tui.bat
+```
+
 ### CLI
 
 ```bash
 python c_to_cpp.py examples/binary_tree.c --check
 python c_to_cpp.py examples/binary_tree.c -o binary_tree.cpp
+python c_to_cpp.py examples/binary_tree.c --stdout
 ```
 
 ### TUI
 
 ```bash
 python c_to_cpp.py --tui examples/binary_tree.c
+```
+
+Inside the TUI, press `/` and run commands such as:
+
+```text
+/open examples/binary_tree.c
+/check
+/preview source
+/convert
+/help
 ```
 
 Or on Windows:

@@ -40,11 +40,14 @@ class TuiState:
     convert_macros: bool = False
     convert_null: bool = True
     safety_mode: Literal["conservative", "balanced"] = "balanced"
-    message: str = "Ready. Pick a file and run check or convert."
+    message: str = "Ready. Set an input file; preview updates automatically."
     notes: list[str] = dataclasses.field(default_factory=list)
     warnings: list[str] = dataclasses.field(default_factory=list)
     preview: str = ""
+    source_preview: str = ""
+    preview_mode: Literal["converted", "source"] = "converted"
     active_view: Literal["main", "help"] = "main"
+    last_command: str = ""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1159,21 +1162,18 @@ def _tui_banner_plain_lines(state: TuiState, width: int) -> list[str]:
     auto_output = _default_output_path(state.input_path)
     shown_output = state.output_path or auto_output or "(auto after input)"
     banner = [
-        r"   ______      __              __      ",
-        r"  / ____/___  / /_____  ____ _/ /____  ",
-        r" / /   / __ \/ __/ __ \/ __ `/ __/ _ \ ",
-        r"/ /___/ /_/ / /_/ /_/ / /_/ / /_/  __/ ",
-        r"\____/\____/\__/\____/\__,_/\__/\___/  ",
-        "c_to_cpp TUI  |  Safe C -> C++ Converter",
+        "c_to_cpp TUI",
+        "Slash commands: /help /open <file> /output auto /check /convert /preview source /quit",
         f"Input: {state.input_path or '(not set)'}",
         f"Output: {shown_output}",
         (
-            f"Mode: {state.safety_mode}  "
-            f"Enum: {_format_bool(state.use_enum_class)}  "
-            f"Macros: {_format_bool(state.convert_macros)}  "
-            f"nullptr: {_format_bool(state.convert_null)}"
+            f"Settings: struct={state.struct_style}  "
+            f"enum={_format_bool(state.use_enum_class)}  "
+            f"macros={_format_bool(state.convert_macros)}  "
+            f"nullptr={_format_bool(state.convert_null)}  "
+            f"mode={state.safety_mode}  "
+            f"preview={state.preview_mode}"
         ),
-        "Keys: [Arrows/W/S] Move  [Enter] Edit/Toggle  [C] Check  [X] Convert  [Q] Quit",
     ]
     return [_truncate_for_tui(line, width) for line in banner]
 
@@ -1223,12 +1223,12 @@ def _status_badges_plain(state: TuiState) -> list[str]:
 
 
 def _footer_plain(width: int) -> str:
-    text = "[Enter] Edit/Toggle   [C] Check   [X] Convert   [Q] Quit"
+    text = "[/] Command   /help Commands   /check Preview   /convert Write   [Q] Quit"
     return _truncate_for_tui(text, width)
 
 
 def _help_footer_plain(width: int) -> str:
-    text = "[Enter] Back   [Esc] Back   [Q] Quit"
+    text = "[/] Command   [Enter] Back   [Esc] Back   [Q] Quit"
     return _truncate_for_tui(text, width)
 
 
@@ -1240,29 +1240,25 @@ def _help_page_lines(width: int) -> list[str]:
         "  - Converts small C files into safer, more C++-friendly code.",
         "  - Best for single-file exercises and simple header/source examples.",
         "",
-        "TUI Navigation",
-        "  - W/S or Arrow keys move through the main menu.",
-        "  - Enter edits a field, toggles an option, or opens Help.",
-        "  - C runs a dry check and previews changes.",
-        "  - X writes the converted output file.",
-        "  - Q quits the TUI.",
+        "Slash Commands",
+        "  - /open <file.c> loads the input file and refreshes preview.",
+        "  - /output <path|auto> sets the output path.",
+        "  - /check reruns conversion without writing files.",
+        "  - /convert writes the converted output file.",
+        "  - /preview source|converted switches the preview target.",
+        "  - /struct struct|class sets struct rewrite style.",
+        "  - /enum on|off toggles enum class upgrades.",
+        "  - /macros on|off toggles simple macro conversion.",
+        "  - /null on|off toggles NULL -> nullptr conversion.",
+        "  - /mode balanced|conservative switches rewrite mode.",
+        "  - /status summarizes the current session.",
+        "  - /back leaves Help. /quit exits the TUI.",
         "",
-        "Menu Items",
-        "  - Input file: choose the source .c file.",
-        "  - Output file: choose where the converted .cpp file is written.",
-        "  - Struct style: keep struct or emit class with public: preserved.",
-        "  - Enum class: upgrade enums only when references can be fixed safely.",
-        "  - Convert macros: rewrite simple object-like #define constants.",
-        "  - NULL -> nullptr: convert NULL only in code regions.",
-        "  - Safety mode: balanced or conservative rewriting.",
-        "  - Run check: analyze and preview without writing files.",
-        "  - Write converted file: save the current conversion result.",
-        "",
-        "Recommended Workflow",
-        "  - Set Input file.",
-        "  - Leave Output file on auto or customize it.",
-        "  - Run check and review warnings.",
-        "  - Write converted file when the preview looks good.",
+        "Examples",
+        "  - /open examples/binary_tree.c",
+        "  - /preview source",
+        "  - /mode conservative",
+        "  - /convert",
         "",
         "Known Limits",
         "  - Not meant for large project-wide migrations.",
@@ -1272,50 +1268,43 @@ def _help_page_lines(width: int) -> list[str]:
     return [_truncate_for_tui(line, min(width, 88) - 4) for line in lines]
 
 
+def _session_lines(state: TuiState) -> list[str]:
+    auto_output = _default_output_path(state.input_path)
+    shown_output = state.output_path or auto_output or "(auto after input)"
+    return [
+        f"Input: {state.input_path or '(not set)'}",
+        f"Output: {shown_output}",
+        (
+            f"Struct: {state.struct_style}   Enum class: {_format_bool(state.use_enum_class)}   "
+            f"Macros: {_format_bool(state.convert_macros)}"
+        ),
+        (
+            f"nullptr: {_format_bool(state.convert_null)}   Safety: {state.safety_mode}   "
+            f"Preview: {state.preview_mode}"
+        ),
+        f"Last command: {state.last_command or '(none)'}",
+    ]
+
+
 def _build_tui_frame(state: TuiState, cursor: int) -> str:
     width = max(70, min(shutil.get_terminal_size((110, 32)).columns, 120))
     separator = _paint("=" * min(width, 96), fg="blue", bold=True)
     lines: list[str] = []
 
     for index, line in enumerate(_tui_banner_plain_lines(state, width)):
-        color = "cyan" if index < 5 else ("white" if index == 5 else "green")
-        lines.append(_paint(line, fg=color, bold=index < 6, dim=index >= 6))
-
-    badges = [
-        _paint_badge("INPUT", os.path.basename(state.input_path) or "none", "cyan"),
-        _paint_badge(
-            "OUTPUT",
-            os.path.basename(state.output_path or _default_output_path(state.input_path)) or "auto",
-            "green",
-        ),
-        _paint_badge("INFO", str(len(state.notes)), "green"),
-        _paint_badge("WARN", str(len(state.warnings)), "yellow"),
-        _paint_badge("MODE", state.safety_mode.upper(), "magenta"),
-    ]
-    lines.append(" ".join(badges))
+        color = "cyan" if index == 0 else ("blue" if index == 1 else "green")
+        lines.append(_paint(line, fg=color, bold=index < 2, dim=index >= 2))
     lines.append(separator)
 
-    menu_lines = _tui_menu_lines(state)
-    menu_body: list[str] = []
-    chars = _ui_chars()
-    for index, line in enumerate(menu_lines):
-        prefix = f"{chars['arrow']}" if index == cursor else " "
-        menu_body.append(_truncate_for_tui(f"{prefix} {line}", min(width, 88) - 4))
-
-    preview_body = _preview_lines(state.preview, min(width, 88) - 4, 12)
+    session_box = _box_lines("Session", _session_lines(state), width)
+    preview_body = _preview_lines(_preview_text_for_tui(state), min(width, 88) - 4, 12)
     message_body = _messages_for_tui(state, min(width, 88) - 4, 8)
 
-    config_box = _box_lines("Controls", menu_body, width)
-    preview_box = _box_lines("Preview", preview_body, width)
+    preview_box = _box_lines(_preview_title_for_tui(state), preview_body, width)
     message_box = _box_lines("Messages", message_body, width)
 
-    for line_index, line in enumerate(config_box):
-        if 0 < line_index < len(config_box) - 1:
-            item_index = line_index - 1
-            if item_index == cursor:
-                lines.append(_paint_selected(line))
-                continue
-        lines.append(_paint(line, fg="white" if line_index else "magenta", bold=line_index == 0))
+    for line in session_box:
+        lines.append(_paint(line, fg="white" if line != session_box[0] else "magenta", bold=line == session_box[0]))
 
     lines.append("")
     for line in preview_box:
@@ -1343,21 +1332,8 @@ def _build_help_frame(state: TuiState) -> str:
     lines: list[str] = []
 
     for index, line in enumerate(_tui_banner_plain_lines(state, width)):
-        color = "cyan" if index < 5 else ("white" if index == 5 else "green")
-        lines.append(_paint(line, fg=color, bold=index < 6, dim=index >= 6))
-
-    badges = [
-        _paint_badge("INPUT", os.path.basename(state.input_path) or "none", "cyan"),
-        _paint_badge(
-            "OUTPUT",
-            os.path.basename(state.output_path or _default_output_path(state.input_path)) or "auto",
-            "green",
-        ),
-        _paint_badge("INFO", str(len(state.notes)), "green"),
-        _paint_badge("WARN", str(len(state.warnings)), "yellow"),
-        _paint_badge("MODE", state.safety_mode.upper(), "magenta"),
-    ]
-    lines.append(" ".join(badges))
+        color = "cyan" if index == 0 else ("blue" if index == 1 else "green")
+        lines.append(_paint(line, fg=color, bold=index < 2, dim=index >= 2))
     lines.append(separator)
 
     help_box = _box_lines("Help", _help_page_lines(width), width)
@@ -1389,8 +1365,18 @@ def _preview_lines(text: str, width: int, limit: int) -> list[str]:
     return rendered
 
 
+def _preview_text_for_tui(state: TuiState) -> str:
+    return state.preview if state.preview_mode == "converted" else state.source_preview
+
+
+def _preview_title_for_tui(state: TuiState) -> str:
+    return f"Preview ({state.preview_mode.capitalize()})"
+
+
 def _messages_for_tui(state: TuiState, width: int, limit: int) -> list[str]:
     lines = [f"Status: {state.message}"]
+    if state.last_command:
+        lines.append(f"[cmd] {state.last_command}")
     lines.extend(f"[warn] {warning}" for warning in state.warnings)
     lines.extend(f"[info] {note}" for note in state.notes)
     return [_truncate_for_tui(line, width) for line in lines[:limit]]
@@ -1416,21 +1402,182 @@ def _prompt_tui_text(label: str, current: str, allow_auto: bool = False) -> str 
 
 
 def _tui_menu_lines(state: TuiState) -> list[str]:
-    auto_output = _default_output_path(state.input_path)
-    shown_output = state.output_path or auto_output or "(auto after input)"
     return [
-        f"Input file: {state.input_path or '(not set)'}",
-        f"Output file: {shown_output}",
-        f"Struct style: {state.struct_style}",
-        f"Enum class: {_format_bool(state.use_enum_class)}",
-        f"Convert macros: {_format_bool(state.convert_macros)}",
-        f"NULL -> nullptr: {_format_bool(state.convert_null)}",
-        f"Safety mode: {state.safety_mode}",
-        "Run check",
-        "Write converted file",
-        "Help",
-        "Quit",
+        "/open <file.c>",
+        "/output <path|auto>",
+        f"/preview {state.preview_mode}",
+        f"/struct {state.struct_style}",
+        f"/enum {'on' if state.use_enum_class else 'off'}",
+        f"/macros {'on' if state.convert_macros else 'off'}",
+        f"/null {'on' if state.convert_null else 'off'}",
+        f"/mode {state.safety_mode}",
+        "/check",
+        "/convert",
+        "/help",
+        "/quit",
     ]
+
+
+def _normalize_tui_command_text(raw: str) -> str:
+    body = raw.strip().lstrip("/")
+    if not body:
+        return ""
+    return f"/{body}"
+
+
+def _prompt_tui_command() -> str | None:
+    print()
+    print("Slash command")
+    print("Examples: /open examples/binary_tree.c, /check, /convert, /preview source, /help")
+    try:
+        raw = input("/")
+    except (EOFError, KeyboardInterrupt):
+        return None
+    command = _normalize_tui_command_text(raw)
+    return command or None
+
+
+def _strip_matching_quotes(text: str) -> str:
+    stripped = text.strip()
+    if len(stripped) >= 2 and stripped[0] == stripped[-1] and stripped[0] in {'"', "'"}:
+        return stripped[1:-1]
+    return stripped
+
+
+def _parse_on_off(value: str) -> bool | None:
+    normalized = value.strip().lower()
+    if normalized in {"on", "true", "yes", "1"}:
+        return True
+    if normalized in {"off", "false", "no", "0"}:
+        return False
+    return None
+
+
+def _set_tui_preview_mode(state: TuiState, mode: str) -> None:
+    target = mode.strip().lower() or ("source" if state.preview_mode == "converted" else "converted")
+    if target not in {"source", "converted"}:
+        state.message = "Usage: /preview source|converted"
+        return
+    if not state.preview and not state.source_preview and state.input_path.strip():
+        _, result = _refresh_tui_preview(state)
+        if result is None:
+            return
+    state.preview_mode = target  # type: ignore[assignment]
+    state.message = f"Preview mode set to {state.preview_mode}."
+
+
+def _execute_tui_command(state: TuiState, command_text: str) -> bool:
+    command = _normalize_tui_command_text(command_text)
+    if not command:
+        return False
+
+    state.last_command = command
+    body = command[1:]
+    name, _, rest = body.partition(" ")
+    name = name.lower()
+    rest = rest.strip()
+    state.active_view = "main"
+
+    if name == "set":
+        option, _, value = rest.partition(" ")
+        if not option or not value.strip():
+            state.message = "Usage: /set <struct|enum|macros|null|mode|preview> <value>"
+            return False
+        return _execute_tui_command(state, f"/{option} {value.strip()}")
+
+    if name in {"help", "commands"}:
+        state.active_view = "help"
+        state.message = "Help page"
+        return False
+    if name in {"back", "close"}:
+        state.message = "Returned from Help."
+        return False
+    if name in {"quit", "exit"}:
+        return True
+    if name == "check":
+        _run_tui_action(state, write_output=False)
+        return False
+    if name in {"convert", "write"}:
+        _run_tui_action(state, write_output=True)
+        return False
+    if name in {"open", "input"}:
+        if not rest:
+            state.message = "Usage: /open <path-to-file.c>"
+            return False
+        old_input = state.input_path
+        state.input_path = _strip_matching_quotes(rest)
+        old_default = _default_output_path(old_input)
+        if not state.output_path or state.output_path == old_default:
+            state.output_path = _default_output_path(state.input_path)
+        _refresh_tui_after_change(state, "Updated input file via command.")
+        return False
+    if name in {"output", "out"}:
+        if not rest:
+            state.message = "Usage: /output <path|auto>"
+            return False
+        value = _strip_matching_quotes(rest)
+        state.output_path = "" if value.lower() == "auto" else value
+        shown_output = state.output_path or _default_output_path(state.input_path) or "(auto after input)"
+        state.message = f"Output path set to {shown_output}."
+        return False
+    if name == "preview":
+        _set_tui_preview_mode(state, rest)
+        return False
+    if name == "struct":
+        target = rest.lower()
+        if target not in {"struct", "class"}:
+            state.message = "Usage: /struct struct|class"
+            return False
+        state.struct_style = target  # type: ignore[assignment]
+        _refresh_tui_after_change(state, f"Struct style set to {state.struct_style}.")
+        return False
+    if name == "mode":
+        target = rest.lower()
+        if target not in {"balanced", "conservative"}:
+            state.message = "Usage: /mode balanced|conservative"
+            return False
+        state.safety_mode = target  # type: ignore[assignment]
+        _refresh_tui_after_change(state, f"Safety mode set to {state.safety_mode}.")
+        return False
+    if name in {"enum", "macros", "null"}:
+        parsed = _parse_on_off(rest)
+        if parsed is None:
+            state.message = f"Usage: /{name} on|off"
+            return False
+        if name == "enum":
+            state.use_enum_class = parsed
+            _refresh_tui_after_change(state, f"Enum class set to {_format_bool(state.use_enum_class)}.")
+            return False
+        if name == "macros":
+            state.convert_macros = parsed
+            _refresh_tui_after_change(state, f"Convert macros set to {_format_bool(state.convert_macros)}.")
+            return False
+        state.convert_null = parsed
+        _refresh_tui_after_change(state, f"NULL -> nullptr set to {_format_bool(state.convert_null)}.")
+        return False
+    if name == "status":
+        auto_output = _default_output_path(state.input_path)
+        shown_output = state.output_path or auto_output or "(auto after input)"
+        state.message = (
+            f"Input={state.input_path or '(not set)'} | Output={shown_output} | "
+            f"Preview={state.preview_mode} | {_summarize_tui_counts(ConversionResult(state.preview, state.notes, state.warnings, {}))}"
+        )
+        return False
+
+    state.message = f"Unknown command: {command}. Try /help."
+    return False
+
+
+def _open_tui_command_prompt(state: TuiState) -> bool:
+    _set_cursor_visible(True)
+    try:
+        command = _prompt_tui_command()
+    finally:
+        _set_cursor_visible(False)
+    if command is None:
+        state.message = "Command cancelled."
+        return False
+    return _execute_tui_command(state, command)
 
 
 def _read_single_key() -> str:
@@ -1486,37 +1633,98 @@ def _render_tui(state: TuiState, cursor: int) -> None:
     print(frame, end="" if frame.endswith("\n") else "\n")
 
 
-def _run_tui_action(state: TuiState, write_output: bool) -> None:
+def _clear_tui_results(state: TuiState) -> None:
+    state.notes = []
+    state.warnings = []
+    state.preview = ""
+    state.source_preview = ""
+
+
+def _summarize_tui_counts(result: ConversionResult) -> str:
+    return f"{len(result.notes)} info, {len(result.warnings)} warning(s)."
+
+
+def _refresh_tui_preview(
+    state: TuiState,
+    message_prefix: str | None = None,
+) -> tuple[SourceText | None, ConversionResult | None]:
     input_path = state.input_path.strip()
     if not input_path:
         state.message = "Please set an input file first."
-        state.warnings = []
-        state.notes = []
-        return
+        _clear_tui_results(state)
+        return None, None
     if input_path == "-":
         state.message = "TUI mode requires a real input file path."
-        state.warnings = []
-        state.notes = []
-        return
+        _clear_tui_results(state)
+        return None, None
 
     try:
         source_info = _read_source(input_path)
     except (OSError, UnicodeDecodeError) as exc:
         state.message = f"Read failed: {exc}"
-        state.warnings = []
-        state.notes = []
-        return
+        _clear_tui_results(state)
+        return None, None
 
     result = CToCppConverter().convert_detailed(source_info.text, _config_from_tui_state(state))
+    state.source_preview = source_info.text
     state.preview = result.text
     state.notes = result.notes
     state.warnings = result.warnings
+    if message_prefix is not None:
+        state.message = f"{message_prefix} {_summarize_tui_counts(result)}"
+    return source_info, result
 
-    if not write_output:
-        state.message = f"Check complete: {len(result.notes)} info, {len(result.warnings)} warning(s)."
+
+def _refresh_tui_after_change(state: TuiState, prefix: str) -> None:
+    if not state.input_path.strip():
+        state.message = prefix
+        return
+    _, result = _refresh_tui_preview(state)
+    if result is None:
+        return
+    state.message = f"{prefix} Preview updated: {_summarize_tui_counts(result)}"
+
+
+def _edit_tui_input(state: TuiState) -> None:
+    _set_cursor_visible(True)
+    old_input = state.input_path
+    updated = _prompt_tui_text("Input file path", state.input_path)
+    _set_cursor_visible(False)
+    if updated is None:
+        return
+    state.input_path = updated
+    old_default = _default_output_path(old_input)
+    if not state.output_path or state.output_path == old_default:
+        state.output_path = _default_output_path(state.input_path)
+    _refresh_tui_after_change(state, "Updated input file.")
+
+
+def _edit_tui_output(state: TuiState) -> None:
+    _set_cursor_visible(True)
+    updated = _prompt_tui_text("Output file path", state.output_path, allow_auto=True)
+    _set_cursor_visible(False)
+    if updated is None:
+        return
+    state.output_path = updated
+    state.message = "Updated output file."
+
+
+def _toggle_tui_preview_mode(state: TuiState) -> None:
+    _set_tui_preview_mode(state, "")
+
+
+def _run_tui_action(state: TuiState, write_output: bool) -> None:
+    source_info, result = _refresh_tui_preview(
+        state,
+        "Check complete:" if not write_output else None,
+    )
+    if source_info is None or result is None:
         return
 
-    output_path = state.output_path.strip() or _default_output_path(input_path)
+    if not write_output:
+        return
+
+    output_path = state.output_path.strip() or _default_output_path(state.input_path.strip())
     if not output_path:
         state.message = "Could not derive an output path."
         return
@@ -1528,7 +1736,7 @@ def _run_tui_action(state: TuiState, write_output: bool) -> None:
         return
 
     state.output_path = output_path
-    state.message = f"Wrote converted file to {output_path}"
+    state.message = f"Wrote converted file to {output_path} ({_summarize_tui_counts(result)})"
 
 
 def _run_tui(initial_state: TuiState | None = None) -> int:
@@ -1537,15 +1745,20 @@ def _run_tui(initial_state: TuiState | None = None) -> int:
         return 2
 
     state = initial_state or TuiState()
-    cursor = 0
-    menu_size = 11
+    if state.input_path.strip():
+        _refresh_tui_after_change(state, "Loaded input file.")
     _clear_screen(full=True)
     _set_cursor_visible(False)
 
     try:
         while True:
-            _render_tui(state, cursor)
+            _render_tui(state, 0)
             key = _read_single_key()
+            if key == "/":
+                if _open_tui_command_prompt(state):
+                    _clear_screen(full=True)
+                    return 0
+                continue
             if state.active_view == "help":
                 if key in ("q",):
                     _clear_screen(full=True)
@@ -1553,12 +1766,17 @@ def _run_tui(initial_state: TuiState | None = None) -> int:
                 if key in ("enter", "esc"):
                     state.active_view = "main"
                     state.message = "Returned from Help."
+                elif key == "c":
+                    _run_tui_action(state, write_output=False)
+                elif key == "x":
+                    _run_tui_action(state, write_output=True)
+                elif key == "p":
+                    _toggle_tui_preview_mode(state)
                 continue
-            if key in ("up", "w"):
-                cursor = (cursor - 1) % menu_size
-                continue
-            if key in ("down", "s"):
-                cursor = (cursor + 1) % menu_size
+            if key == "enter":
+                if _open_tui_command_prompt(state):
+                    _clear_screen(full=True)
+                    return 0
                 continue
             if key in ("q", "esc"):
                 _clear_screen(full=True)
@@ -1569,64 +1787,52 @@ def _run_tui(initial_state: TuiState | None = None) -> int:
             if key == "x":
                 _run_tui_action(state, write_output=True)
                 continue
-            if key not in ("enter", "space"):
-                continue
-
-            if cursor == 0:
-                _set_cursor_visible(True)
-                old_input = state.input_path
-                updated = _prompt_tui_text("Input file path", state.input_path)
-                _set_cursor_visible(False)
-                if updated is not None:
-                    state.input_path = updated
-                    old_default = _default_output_path(old_input)
-                    if not state.output_path or state.output_path == old_default:
-                        state.output_path = _default_output_path(state.input_path)
-                    state.message = "Updated input file."
-            elif cursor == 1:
-                _set_cursor_visible(True)
-                updated = _prompt_tui_text("Output file path", state.output_path, allow_auto=True)
-                _set_cursor_visible(False)
-                if updated is not None:
-                    state.output_path = updated
-                    state.message = "Updated output file."
-            elif cursor == 2:
-                state.struct_style = "class" if state.struct_style == "struct" else "struct"
-                state.message = f"Struct style set to {state.struct_style}."
-            elif cursor == 3:
-                state.use_enum_class = not state.use_enum_class
-                state.message = f"Enum class set to {_format_bool(state.use_enum_class)}."
-            elif cursor == 4:
-                state.convert_macros = not state.convert_macros
-                state.message = f"Convert macros set to {_format_bool(state.convert_macros)}."
-            elif cursor == 5:
-                state.convert_null = not state.convert_null
-                state.message = f"NULL -> nullptr set to {_format_bool(state.convert_null)}."
-            elif cursor == 6:
-                state.safety_mode = "conservative" if state.safety_mode == "balanced" else "balanced"
-                state.message = f"Safety mode set to {state.safety_mode}."
-            elif cursor == 7:
-                _run_tui_action(state, write_output=False)
-            elif cursor == 8:
-                _run_tui_action(state, write_output=True)
-            elif cursor == 9:
+            if key == "h":
                 state.active_view = "help"
                 state.message = "Help page"
-            else:
-                _clear_screen(full=True)
-                return 0
+                continue
+            if key == "i":
+                _edit_tui_input(state)
+                continue
+            if key == "o":
+                _edit_tui_output(state)
+                continue
+            if key == "t":
+                state.struct_style = "class" if state.struct_style == "struct" else "struct"
+                _refresh_tui_after_change(state, f"Struct style set to {state.struct_style}.")
+                continue
+            if key == "e":
+                state.use_enum_class = not state.use_enum_class
+                _refresh_tui_after_change(state, f"Enum class set to {_format_bool(state.use_enum_class)}.")
+                continue
+            if key == "m":
+                state.convert_macros = not state.convert_macros
+                _refresh_tui_after_change(state, f"Convert macros set to {_format_bool(state.convert_macros)}.")
+                continue
+            if key == "n":
+                state.convert_null = not state.convert_null
+                _refresh_tui_after_change(state, f"NULL -> nullptr set to {_format_bool(state.convert_null)}.")
+                continue
+            if key == "f":
+                state.safety_mode = "conservative" if state.safety_mode == "balanced" else "balanced"
+                _refresh_tui_after_change(state, f"Safety mode set to {state.safety_mode}.")
+                continue
+            if key == "p":
+                _toggle_tui_preview_mode(state)
+                continue
     finally:
         _set_cursor_visible(True)
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Safely translate small C files into C++-friendlier code."
+        description="Safely translate small C files into C++-friendlier code. Launches the TUI by default in an interactive terminal."
     )
     parser.add_argument("input", nargs="?", help="Path to the C file or - for stdin")
     output_group = parser.add_mutually_exclusive_group()
     output_group.add_argument("-o", "--output", help="Write the converted code to this file")
     output_group.add_argument("--inplace", action="store_true", help="Overwrite the input file")
+    output_group.add_argument("--stdout", action="store_true", help="Write converted code to stdout in CLI mode")
     parser.add_argument(
         "--struct-style",
         choices=["struct", "class"],
@@ -1660,12 +1866,23 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _should_launch_tui(args: argparse.Namespace) -> bool:
+    if args.tui:
+        return True
+    if args.check or args.inplace or args.output or args.stdout:
+        return False
+    if args.input == "-":
+        return False
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
 def _read_source(path: str) -> SourceText:
     if path == "-":
         text = sys.stdin.read()
         return SourceText(text=text, encoding="stdin", has_bom=False, newline=_detect_newline_style(text))
 
-    raw = open(path, "rb").read()
+    with open(path, "rb") as handle:
+        raw = handle.read()
     has_bom = raw.startswith(codecs.BOM_UTF8)
     if has_bom:
         text = raw.decode("utf-8-sig")
@@ -1720,9 +1937,9 @@ def main() -> int:
     parser = _build_parser()
     args = parser.parse_args()
 
-    if args.tui:
-        if args.check or args.inplace or args.output:
-            parser.error("--tui cannot be combined with --check, --output, or --inplace.")
+    if _should_launch_tui(args):
+        if args.check or args.inplace or args.output or args.stdout:
+            parser.error("--tui cannot be combined with --check, --output, --stdout, or --inplace.")
         initial_state = TuiState(
             input_path=args.input or "",
             output_path=_default_output_path(args.input or ""),
@@ -1735,13 +1952,15 @@ def main() -> int:
         return _run_tui(initial_state)
 
     if not args.input:
-        parser.error("input is required unless --tui is used.")
+        parser.error("input is required in CLI mode. Run without arguments to open the TUI.")
     if args.inplace and args.input == "-":
         parser.error("--inplace requires a real file path.")
     if args.check and args.inplace:
         parser.error("--check cannot be combined with --inplace.")
     if args.check and args.output:
         parser.error("--check cannot be combined with --output.")
+    if args.check and args.stdout:
+        parser.error("--check cannot be combined with --stdout.")
 
     try:
         source_info = _read_source(args.input)
@@ -1763,7 +1982,7 @@ def main() -> int:
     if args.check:
         return 1 if result.warnings else 0
 
-    output_path = args.input if args.inplace else args.output
+    output_path = None if args.stdout else (args.input if args.inplace else args.output)
     _write_output(output_path, result.text, source_info if args.input != "-" else None)
     return 0
 
